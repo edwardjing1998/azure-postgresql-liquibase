@@ -1,0 +1,491 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- Phase 4: generic learning history and adaptive learning.
+         Student identifiers are authenticated application subject IDs.
+         UUIDs and updated_at values are supplied/maintained by the application.
+         No student records or subject-specific skills are seeded. -->
+
+    <changeSet id="015-01-create-learning-schema" author="database-team" dbms="postgresql" labels="learning-app">
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+CREATE SCHEMA learning;
+        ]]></sql>
+        <rollback>
+            <sql><![CDATA[DROP SCHEMA learning;]]></sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="015-02-create-learning-skills" author="database-team" dbms="postgresql" labels="learning-app">
+        <createTable schemaName="learning" tableName="learning_skills">
+            <column name="id" type="VARCHAR(150)">
+                <constraints primaryKey="true" primaryKeyName="pk_learning_skills" nullable="false"/>
+            </column>
+            <column name="subject" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="grade" type="INTEGER"/>
+            <column name="title" type="VARCHAR(250)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="description" type="TEXT"/>
+            <column name="prerequisites" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="configuration" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="active" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <createIndex schemaName="learning" tableName="learning_skills" indexName="ix_learning_skills_subject_grade">
+            <column name="subject"/>
+            <column name="grade"/>
+        </createIndex>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.learning_skills
+                ADD CONSTRAINT chk_learning_skills_grade
+                CHECK (grade BETWEEN 0 AND 12);
+            ALTER TABLE learning.learning_skills
+                ADD CONSTRAINT chk_learning_skills_prerequisites
+                CHECK (jsonb_typeof(prerequisites) = 'array');
+            ALTER TABLE learning.learning_skills
+                ADD CONSTRAINT chk_learning_skills_configuration
+                CHECK (jsonb_typeof(configuration) = 'object');
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning" tableName="learning_skills"/>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="015-03-create-learning-sessions" author="database-team" dbms="postgresql" labels="learning-app">
+        <createTable schemaName="learning" tableName="learning_sessions">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_learning_sessions" nullable="false"/>
+            </column>
+            <column name="student_id" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="subject" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="grade" type="INTEGER"/>
+            <column name="skill_id" type="VARCHAR(150)"/>
+            <column name="lesson_id" type="VARCHAR(150)"/>
+            <column name="template_id" type="VARCHAR(250)"/>
+            <column name="status" type="VARCHAR(30)" defaultValue="active">
+                <constraints nullable="false"/>
+            </column>
+            <column name="state" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="completed_at" type="TIMESTAMP WITH TIME ZONE"/>
+        </createTable>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="learning_sessions" baseColumnNames="skill_id" referencedTableSchemaName="learning" referencedTableName="learning_skills" referencedColumnNames="id" constraintName="fk_learning_sessions_skill_id"/>
+
+        <createIndex schemaName="learning" tableName="learning_sessions" indexName="ix_learning_sessions_student_started">
+            <column name="student_id"/>
+            <column name="started_at" descending="true"/>
+            <column name="id" descending="true"/>
+        </createIndex>
+
+        <createIndex schemaName="learning" tableName="learning_sessions" indexName="ix_learning_sessions_student_skill">
+            <column name="student_id"/>
+            <column name="skill_id"/>
+            <column name="started_at" descending="true"/>
+        </createIndex>
+
+        <createIndex schemaName="learning" tableName="learning_sessions" indexName="ix_learning_sessions_skill">
+            <column name="skill_id"/>
+        </createIndex>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.learning_sessions
+                ADD CONSTRAINT chk_learning_sessions_student_id
+                CHECK (length(btrim(student_id)) > 0);
+            ALTER TABLE learning.learning_sessions
+                ADD CONSTRAINT chk_learning_sessions_grade
+                CHECK (grade BETWEEN 0 AND 12);
+            ALTER TABLE learning.learning_sessions
+                ADD CONSTRAINT chk_learning_sessions_state
+                CHECK (jsonb_typeof(state) = 'object');
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning" tableName="learning_sessions"/>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="015-04-create-learning-events" author="database-team" dbms="postgresql" labels="learning-app">
+        <createTable schemaName="learning" tableName="learning_events">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_learning_events" nullable="false"/>
+            </column>
+            <column name="session_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="sequence_number" type="BIGINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="event_type" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="event_data" type="JSONB">
+                <constraints nullable="false"/>
+            </column>
+            <column name="occurred_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="received_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="learning_events" baseColumnNames="session_id" referencedTableSchemaName="learning" referencedTableName="learning_sessions" referencedColumnNames="id" constraintName="fk_learning_events_session_id" onDelete="CASCADE"/>
+
+        <addUniqueConstraint schemaName="learning" tableName="learning_events" columnNames="session_id,sequence_number" constraintName="uq_learning_event_sequence"/>
+
+        <addUniqueConstraint schemaName="learning" tableName="learning_events" columnNames="session_id,id" constraintName="uq_learning_event_session_id"/>
+
+        <createIndex schemaName="learning" tableName="learning_events" indexName="ix_learning_events_session_type">
+            <column name="session_id"/>
+            <column name="event_type"/>
+            <column name="sequence_number"/>
+        </createIndex>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.learning_events
+                ADD CONSTRAINT chk_learning_events_sequence_number
+                CHECK (sequence_number >= 0);
+            ALTER TABLE learning.learning_events
+                ADD CONSTRAINT chk_learning_events_event_data
+                CHECK (jsonb_typeof(event_data) = 'object');
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning" tableName="learning_events"/>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="015-05-create-learning-attempts" author="database-team" dbms="postgresql" labels="learning-app">
+        <createTable schemaName="learning" tableName="learning_attempts">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_learning_attempts" nullable="false"/>
+            </column>
+            <column name="session_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="event_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="question_id" type="VARCHAR(150)"/>
+            <column name="skill_id" type="VARCHAR(150)"/>
+            <column name="student_answer" type="JSONB"/>
+            <column name="expected_answer" type="JSONB"/>
+            <column name="is_correct" type="BOOLEAN"/>
+            <column name="score" type="NUMERIC(6,3)"/>
+            <column name="difficulty" type="INTEGER"/>
+            <column name="hints_used" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="duration_ms" type="BIGINT"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="learning_attempts" baseColumnNames="session_id" referencedTableSchemaName="learning" referencedTableName="learning_sessions" referencedColumnNames="id" constraintName="fk_learning_attempts_session_id" onDelete="CASCADE"/>
+
+        <addUniqueConstraint schemaName="learning" tableName="learning_attempts" columnNames="event_id" constraintName="uq_learning_attempts_event_id"/>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="learning_attempts" baseColumnNames="skill_id" referencedTableSchemaName="learning" referencedTableName="learning_skills" referencedColumnNames="id" constraintName="fk_learning_attempts_skill_id"/>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="learning_attempts" baseColumnNames="session_id,event_id" referencedTableSchemaName="learning" referencedTableName="learning_events" referencedColumnNames="session_id,id" constraintName="fk_learning_attempt_event" onDelete="CASCADE"/>
+
+        <createIndex schemaName="learning" tableName="learning_attempts" indexName="ix_learning_attempts_session_created">
+            <column name="session_id"/>
+            <column name="created_at" descending="true"/>
+            <column name="id" descending="true"/>
+        </createIndex>
+
+        <createIndex schemaName="learning" tableName="learning_attempts" indexName="ix_learning_attempts_skill">
+            <column name="skill_id"/>
+        </createIndex>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.learning_attempts
+                ADD CONSTRAINT chk_learning_attempts_difficulty
+                CHECK (difficulty >= 1);
+            ALTER TABLE learning.learning_attempts
+                ADD CONSTRAINT chk_learning_attempts_hints_used
+                CHECK (hints_used >= 0);
+            ALTER TABLE learning.learning_attempts
+                ADD CONSTRAINT chk_learning_attempts_duration_ms
+                CHECK (duration_ms >= 0);
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning" tableName="learning_attempts"/>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="015-06-create-student-skill-mastery" author="database-team" dbms="postgresql" labels="learning-app">
+        <createTable schemaName="learning" tableName="student_skill_mastery">
+            <column name="student_id" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="skill_id" type="VARCHAR(150)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="mastery_score" type="NUMERIC(5,4)" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="total_attempts" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="correct_attempts" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="current_difficulty" type="INTEGER" defaultValueNumeric="1">
+                <constraints nullable="false"/>
+            </column>
+            <column name="algorithm_version" type="VARCHAR(50)" defaultValue="v1">
+                <constraints nullable="false"/>
+            </column>
+            <column name="last_practiced_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="student_skill_mastery" baseColumnNames="skill_id" referencedTableSchemaName="learning" referencedTableName="learning_skills" referencedColumnNames="id" constraintName="fk_student_skill_mastery_skill_id"/>
+
+        <addPrimaryKey schemaName="learning" tableName="student_skill_mastery" columnNames="student_id,skill_id" constraintName="pk_student_skill_mastery"/>
+
+        <createIndex schemaName="learning" tableName="student_skill_mastery" indexName="ix_student_mastery_review">
+            <column name="student_id"/>
+            <column name="last_practiced_at"/>
+        </createIndex>
+
+        <createIndex schemaName="learning" tableName="student_skill_mastery" indexName="ix_student_mastery_skill">
+            <column name="skill_id"/>
+        </createIndex>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.student_skill_mastery
+                ADD CONSTRAINT chk_student_skill_mastery_student_id
+                CHECK (length(btrim(student_id)) > 0);
+            ALTER TABLE learning.student_skill_mastery
+                ADD CONSTRAINT chk_student_skill_mastery_mastery_score
+                CHECK (mastery_score BETWEEN 0 AND 1);
+            ALTER TABLE learning.student_skill_mastery
+                ADD CONSTRAINT chk_student_skill_mastery_total_attempts
+                CHECK (total_attempts >= 0);
+            ALTER TABLE learning.student_skill_mastery
+                ADD CONSTRAINT chk_student_skill_mastery_correct_attempts
+                CHECK (correct_attempts BETWEEN 0 AND total_attempts);
+            ALTER TABLE learning.student_skill_mastery
+                ADD CONSTRAINT chk_student_skill_mastery_current_difficulty
+                CHECK (current_difficulty >= 1);
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning" tableName="student_skill_mastery"/>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="015-07-create-learning-tutor-messages" author="database-team" dbms="postgresql" labels="learning-app">
+        <createTable schemaName="learning" tableName="learning_tutor_messages">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_learning_tutor_messages" nullable="false"/>
+            </column>
+            <column name="session_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="role" type="VARCHAR(30)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="content" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="context" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="model" type="VARCHAR(150)"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="learning_tutor_messages" baseColumnNames="session_id" referencedTableSchemaName="learning" referencedTableName="learning_sessions" referencedColumnNames="id" constraintName="fk_learning_tutor_messages_session_id" onDelete="CASCADE"/>
+
+        <createIndex schemaName="learning" tableName="learning_tutor_messages" indexName="ix_learning_tutor_session_created">
+            <column name="session_id"/>
+            <column name="created_at"/>
+            <column name="id"/>
+        </createIndex>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.learning_tutor_messages
+                ADD CONSTRAINT chk_learning_tutor_messages_role
+                CHECK (role IN ('user', 'assistant', 'system', 'tool'));
+            ALTER TABLE learning.learning_tutor_messages
+                ADD CONSTRAINT chk_learning_tutor_messages_context
+                CHECK (jsonb_typeof(context) = 'object');
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning" tableName="learning_tutor_messages"/>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="015-08-create-learning-recommendations" author="database-team" dbms="postgresql" labels="learning-app">
+        <createTable schemaName="learning" tableName="learning_recommendations">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_learning_recommendations" nullable="false"/>
+            </column>
+            <column name="student_id" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="session_id" type="UUID"/>
+            <column name="skill_id" type="VARCHAR(150)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="recommendation_type" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="reason" type="TEXT"/>
+            <column name="difficulty" type="INTEGER"/>
+            <column name="generation_request" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="VARCHAR(30)" defaultValue="pending">
+                <constraints nullable="false"/>
+            </column>
+            <column name="algorithm_version" type="VARCHAR(50)" defaultValue="v1">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="learning_recommendations" baseColumnNames="session_id" referencedTableSchemaName="learning" referencedTableName="learning_sessions" referencedColumnNames="id" constraintName="fk_learning_recommendations_session_id" onDelete="CASCADE"/>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="learning_recommendations" baseColumnNames="skill_id" referencedTableSchemaName="learning" referencedTableName="learning_skills" referencedColumnNames="id" constraintName="fk_learning_recommendations_skill_id"/>
+
+        <createIndex schemaName="learning" tableName="learning_recommendations" indexName="ix_learning_recommendations_student_status">
+            <column name="student_id"/>
+            <column name="status"/>
+            <column name="created_at" descending="true"/>
+            <column name="id" descending="true"/>
+        </createIndex>
+
+        <createIndex schemaName="learning" tableName="learning_recommendations" indexName="ix_learning_recommendations_session">
+            <column name="session_id"/>
+        </createIndex>
+
+        <createIndex schemaName="learning" tableName="learning_recommendations" indexName="ix_learning_recommendations_skill">
+            <column name="skill_id"/>
+        </createIndex>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.learning_recommendations
+                ADD CONSTRAINT chk_learning_recommendations_student_id
+                CHECK (length(btrim(student_id)) > 0);
+            ALTER TABLE learning.learning_recommendations
+                ADD CONSTRAINT chk_learning_recommendations_difficulty
+                CHECK (difficulty >= 1);
+            ALTER TABLE learning.learning_recommendations
+                ADD CONSTRAINT chk_learning_recommendations_generation_request
+                CHECK (jsonb_typeof(generation_request) = 'object');
+            ALTER TABLE learning.learning_recommendations
+                ADD CONSTRAINT chk_learning_recommendations_status
+                CHECK (status IN ('pending', 'accepted', 'dismissed', 'completed', 'expired'));
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning" tableName="learning_recommendations"/>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="015-09-create-learning-artifacts" author="database-team" dbms="postgresql" labels="learning-app">
+        <createTable schemaName="learning" tableName="learning_artifacts">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_learning_artifacts" nullable="false"/>
+            </column>
+            <column name="session_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="artifact_type" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="storage_account" type="VARCHAR(63)"/>
+            <column name="storage_container" type="VARCHAR(63)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="blob_path" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="source_application" type="VARCHAR(100)"/>
+            <column name="video_job_id" type="VARCHAR(150)"/>
+            <column name="status" type="VARCHAR(30)" defaultValue="pending">
+                <constraints nullable="false"/>
+            </column>
+            <column name="metadata" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint baseTableSchemaName="learning" baseTableName="learning_artifacts" baseColumnNames="session_id" referencedTableSchemaName="learning" referencedTableName="learning_sessions" referencedColumnNames="id" constraintName="fk_learning_artifacts_session_id" onDelete="CASCADE"/>
+
+        <addUniqueConstraint schemaName="learning" tableName="learning_artifacts" columnNames="session_id,storage_container,blob_path" constraintName="uq_learning_artifact_path"/>
+
+        <createIndex schemaName="learning" tableName="learning_artifacts" indexName="ix_learning_artifacts_session_type">
+            <column name="session_id"/>
+            <column name="artifact_type"/>
+        </createIndex>
+
+        <createIndex schemaName="learning" tableName="learning_artifacts" indexName="ix_learning_artifacts_video_job">
+            <column name="video_job_id"/>
+        </createIndex>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.learning_artifacts
+                ADD CONSTRAINT chk_learning_artifacts_metadata
+                CHECK (jsonb_typeof(metadata) = 'object');
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning" tableName="learning_artifacts"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

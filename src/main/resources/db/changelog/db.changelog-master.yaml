@@ -41,3 +41,6 @@ databaseChangeLog:
   - include:
       file: changes/014-create-research-evidence-details.xml
       relativeToChangelogFile: true
+  - include:
+      file: changes/015-create-learning-history-and-adaptive-learning.xml
+      relativeToChangelogFile: true
