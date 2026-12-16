@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- Both tables are created transactionally in PostgreSQL. Existing
+         authentication, school directory, and learning history tables are unchanged.
+         UUIDs and updated_at values are supplied/maintained by the application. -->
+    <changeSet id="016-01-create-student-profiles-and-enrollments"
+               author="database-team" dbms="postgresql" labels="learning-app"
+               runInTransaction="true">
+        <preConditions onFail="HALT" onError="HALT">
+            <tableExists schemaName="public" tableName="app_users"/>
+            <tableExists schemaName="school_directory" tableName="schools"/>
+            <tableExists schemaName="learning" tableName="learning_sessions"/>
+        </preConditions>
+        <comment>Create student profiles and school enrollment history; no existing accounts or learning sessions are backfilled.</comment>
+
+        <createTable schemaName="learning" tableName="student_profiles">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_student_profiles" nullable="false"/>
+            </column>
+            <column name="user_id" type="BIGINT">
+                <constraints unique="true" uniqueConstraintName="uk_student_profiles_user_id"/>
+            </column>
+            <!-- Optional, trusted mapping to the existing learning session owner.
+                 Only set by backend code after verifying the authenticated identity. -->
+            <column name="learning_owner_id" type="TEXT">
+                <constraints unique="true" uniqueConstraintName="uk_student_profiles_learning_owner"/>
+            </column>
+            <column name="display_name" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="preferred_language" type="VARCHAR(20)" defaultValue="en-US">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="VARCHAR(20)" defaultValue="active">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="student_profiles" baseColumnNames="user_id"
+            referencedTableSchemaName="public" referencedTableName="app_users" referencedColumnNames="id"
+            constraintName="fk_student_profiles_user" onDelete="RESTRICT"/>
+
+        <createTable schemaName="learning" tableName="student_school_enrollments">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_student_school_enrollments" nullable="false"/>
+            </column>
+            <column name="student_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="school_id" type="VARCHAR(12)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="grade" type="SMALLINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="academic_year" type="VARCHAR(9)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="start_date" type="DATE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="end_date" type="DATE"/>
+            <column name="status" type="VARCHAR(20)" defaultValue="active">
+                <constraints nullable="false"/>
+            </column>
+            <column name="verification_status" type="VARCHAR(20)" defaultValue="self_reported">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="student_school_enrollments" baseColumnNames="student_id"
+            referencedTableSchemaName="learning" referencedTableName="student_profiles" referencedColumnNames="id"
+            constraintName="fk_student_school_enrollments_student" onDelete="RESTRICT"/>
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="student_school_enrollments" baseColumnNames="school_id"
+            referencedTableSchemaName="school_directory" referencedTableName="schools" referencedColumnNames="nces_id"
+            constraintName="fk_student_school_enrollments_school" onDelete="RESTRICT"/>
+
+        <addUniqueConstraint schemaName="learning" tableName="student_school_enrollments"
+            columnNames="student_id, school_id, academic_year, start_date"
+            constraintName="uk_student_school_enrollment_period"/>
+
+        <createIndex schemaName="learning" tableName="student_school_enrollments" indexName="ix_student_enrollments_student_year">
+            <column name="student_id"/>
+            <column name="academic_year" descending="true"/>
+            <column name="start_date" descending="true"/>
+        </createIndex>
+        <createIndex schemaName="learning" tableName="student_school_enrollments" indexName="ix_student_enrollments_school_grade">
+            <column name="school_id"/>
+            <column name="academic_year"/>
+            <column name="grade"/>
+            <column name="status"/>
+        </createIndex>
+
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+ALTER TABLE learning.student_profiles
+    ADD CONSTRAINT chk_student_profiles_display_name
+        CHECK (length(btrim(display_name)) > 0),
+    ADD CONSTRAINT chk_student_profiles_language
+        CHECK (length(btrim(preferred_language)) > 0),
+    ADD CONSTRAINT chk_student_profiles_status
+        CHECK (status IN ('active', 'inactive')),
+    ADD CONSTRAINT chk_student_profiles_learning_owner
+        CHECK (learning_owner_id IS NULL OR length(btrim(learning_owner_id)) > 0);
+
+ALTER TABLE learning.student_school_enrollments
+    ADD CONSTRAINT chk_student_enrollments_grade
+        CHECK (grade BETWEEN 0 AND 12),
+    ADD CONSTRAINT chk_student_enrollments_academic_year
+        CHECK (CASE WHEN academic_year ~ '^[0-9]{4}-[0-9]{4}$'
+                    THEN substring(academic_year FROM 1 FOR 4)::integer
+                         BETWEEN 1900 AND 9998
+                         AND substring(academic_year FROM 6 FOR 4)::integer =
+                             substring(academic_year FROM 1 FOR 4)::integer + 1
+                    ELSE false END),
+    ADD CONSTRAINT chk_student_enrollments_status
+        CHECK (status IN ('planned', 'active', 'completed', 'transferred', 'withdrawn')),
+    ADD CONSTRAINT chk_student_enrollments_verification
+        CHECK (verification_status IN ('self_reported', 'verified', 'rejected')),
+    ADD CONSTRAINT chk_student_enrollments_dates
+        CHECK (end_date IS NULL OR end_date >= start_date),
+    ADD CONSTRAINT chk_student_enrollments_status_end_date
+        CHECK ((status IN ('planned', 'active') AND end_date IS NULL)
+            OR (status IN ('completed', 'transferred', 'withdrawn') AND end_date IS NOT NULL));
+
+-- A learner may attend more than one school, but not have two simultaneous
+-- active enrollment records for the same school. Close the previous record
+-- before opening the next academic year's enrollment.
+CREATE UNIQUE INDEX ux_student_enrollments_active_school
+    ON learning.student_school_enrollments (student_id, school_id)
+    WHERE status = 'active';
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning" tableName="student_school_enrollments"/>
+            <dropTable schemaName="learning" tableName="student_profiles"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

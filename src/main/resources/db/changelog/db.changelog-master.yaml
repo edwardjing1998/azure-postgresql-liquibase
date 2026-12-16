@@ -47,3 +47,6 @@ databaseChangeLog:
   - include:
       file: changes/create-school-directory.xml
       relativeToChangelogFile: true
+  - include:
+      file: changes/016-create-student-profiles-and-enrollments.xml
+      relativeToChangelogFile: true
