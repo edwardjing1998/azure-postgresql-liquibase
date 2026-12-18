@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="018-01-add-lesson-classification"
+               author="database-team"
+               dbms="postgresql"
+               labels="learning-app"
+               runInTransaction="true">
+
+        <preConditions onFail="HALT" onError="HALT">
+            <tableExists schemaName="learning" tableName="lesson_authorship"/>
+            <not>
+                <columnExists schemaName="learning" tableName="lesson_authorship" columnName="subject"/>
+            </not>
+            <not>
+                <columnExists schemaName="learning" tableName="lesson_authorship" columnName="category"/>
+            </not>
+            <not>
+                <columnExists schemaName="learning" tableName="lesson_authorship" columnName="grade"/>
+            </not>
+        </preConditions>
+
+        <comment>Add optional subject, primary lesson category and K-12 grade while preserving existing authorships.</comment>
+
+        <addColumn schemaName="learning" tableName="lesson_authorship">
+            <column name="subject" type="VARCHAR(100)"/>
+            <column name="category" type="VARCHAR(150)"/>
+            <column name="grade" type="INTEGER"/>
+        </addColumn>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.lesson_authorship
+                ADD CONSTRAINT chk_lesson_authorship_subject
+                    CHECK (subject IS NULL OR btrim(subject) <> ''),
+                ADD CONSTRAINT chk_lesson_authorship_category
+                    CHECK (category IS NULL OR btrim(category) <> ''),
+                ADD CONSTRAINT chk_lesson_authorship_grade
+                    CHECK (grade IS NULL OR grade BETWEEN 0 AND 12);
+        ]]></sql>
+
+        <createIndex schemaName="learning"
+                     tableName="lesson_authorship"
+                     indexName="ix_lesson_authorship_subject_grade_category">
+            <column name="subject"/>
+            <column name="grade"/>
+            <column name="category"/>
+        </createIndex>
+
+        <rollback>
+            <dropIndex schemaName="learning"
+                       tableName="lesson_authorship"
+                       indexName="ix_lesson_authorship_subject_grade_category"/>
+            <sql><![CDATA[
+                ALTER TABLE learning.lesson_authorship
+                    DROP CONSTRAINT chk_lesson_authorship_subject,
+                    DROP CONSTRAINT chk_lesson_authorship_category,
+                    DROP CONSTRAINT chk_lesson_authorship_grade;
+            ]]></sql>
+            <dropColumn schemaName="learning" tableName="lesson_authorship" columnName="grade"/>
+            <dropColumn schemaName="learning" tableName="lesson_authorship" columnName="category"/>
+            <dropColumn schemaName="learning" tableName="lesson_authorship" columnName="subject"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
