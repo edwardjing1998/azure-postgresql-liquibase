@@ -56,3 +56,6 @@ databaseChangeLog:
   - include:
       file: changes/018-add-lesson-classification.xml
       relativeToChangelogFile: true
+  - include:
+      file: changes/019-create-lesson-assignments.xml
+      relativeToChangelogFile: true

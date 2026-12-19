@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- One lesson assignment can have many recipients. Existing author and
+         student IDs remain authoritative. The API generates UUIDs and
+         validates active, verified school membership before inserting rows. -->
+    <changeSet id="019-01-create-lesson-assignments"
+               author="database-team"
+               dbms="postgresql"
+               labels="learning-app"
+               runInTransaction="true">
+        <preConditions onFail="HALT" onError="HALT">
+            <tableExists schemaName="public" tableName="app_users"/>
+            <tableExists schemaName="learning" tableName="lesson_authorship"/>
+            <tableExists schemaName="learning" tableName="student_profiles"/>
+            <tableExists schemaName="learning" tableName="student_school_enrollments"/>
+            <tableExists schemaName="school_directory" tableName="schools"/>
+            <columnExists schemaName="learning" tableName="lesson_authorship" columnName="created_by_user_id"/>
+            <columnExists schemaName="learning" tableName="student_profiles" columnName="user_id"/>
+            <not>
+                <tableExists schemaName="learning" tableName="lesson_assignments"/>
+            </not>
+            <not>
+                <tableExists schemaName="learning" tableName="lesson_assignment_recipients"/>
+            </not>
+        </preConditions>
+        <comment>Create lesson assignment headers and individual recipients with an enforced author, user and school relationship. No data is backfilled.</comment>
+
+        <!-- Supporting keys on existing tables. The existing primary keys
+             already make these tuples unique; no existing data is changed.
+             Composite foreign keys can now enforce ownership and membership. -->
+        <addUniqueConstraint schemaName="learning"
+                             tableName="lesson_authorship"
+                             columnNames="lesson_id,created_by_user_id"
+                             constraintName="uk_lesson_authorship_lesson_creator"/>
+        <addUniqueConstraint schemaName="learning"
+                             tableName="student_profiles"
+                             columnNames="id,user_id"
+                             constraintName="uk_student_profiles_id_user"/>
+        <addUniqueConstraint schemaName="learning"
+                             tableName="student_school_enrollments"
+                             columnNames="id,school_id,student_id"
+                             constraintName="uk_student_enrollments_id_school_student"/>
+
+        <!-- One header per selected lesson and school. -->
+        <createTable schemaName="learning" tableName="lesson_assignments">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_lesson_assignments" nullable="false"/>
+            </column>
+            <column name="lesson_id" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="assigned_by_user_id" type="BIGINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="assigner_student_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="assigner_enrollment_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="school_id" type="VARCHAR(12)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="instructions" type="TEXT"/>
+            <column name="assigned_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="due_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="status" type="VARCHAR(20)" defaultValue="active">
+                <constraints nullable="false"/>
+            </column>
+            <column name="cancelled_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="lesson_assignments"
+            baseColumnNames="lesson_id,assigned_by_user_id"
+            referencedTableSchemaName="learning" referencedTableName="lesson_authorship"
+            referencedColumnNames="lesson_id,created_by_user_id"
+            constraintName="fk_lesson_assignments_author" onDelete="RESTRICT" onUpdate="RESTRICT"/>
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="lesson_assignments"
+            baseColumnNames="assigned_by_user_id"
+            referencedTableSchemaName="public" referencedTableName="app_users" referencedColumnNames="id"
+            constraintName="fk_lesson_assignments_user" onDelete="RESTRICT"/>
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="lesson_assignments"
+            baseColumnNames="assigner_student_id,assigned_by_user_id"
+            referencedTableSchemaName="learning" referencedTableName="student_profiles"
+            referencedColumnNames="id,user_id"
+            constraintName="fk_lesson_assignments_student_user" onDelete="RESTRICT" onUpdate="RESTRICT"/>
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="lesson_assignments"
+            baseColumnNames="assigner_enrollment_id,school_id,assigner_student_id"
+            referencedTableSchemaName="learning" referencedTableName="student_school_enrollments"
+            referencedColumnNames="id,school_id,student_id"
+            constraintName="fk_lesson_assignments_enrollment" onDelete="RESTRICT" onUpdate="RESTRICT"/>
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="lesson_assignments"
+            baseColumnNames="school_id"
+            referencedTableSchemaName="school_directory" referencedTableName="schools" referencedColumnNames="nces_id"
+            constraintName="fk_lesson_assignments_school" onDelete="RESTRICT"/>
+
+        <!-- Each recipient must reference the exact school on the header. -->
+        <addUniqueConstraint schemaName="learning" tableName="lesson_assignments"
+                             columnNames="id,school_id"
+                             constraintName="uk_lesson_assignments_id_school"/>
+
+        <createIndex schemaName="learning" tableName="lesson_assignments"
+                     indexName="ix_lesson_assignments_user_date">
+            <column name="assigned_by_user_id"/>
+            <column name="assigned_at" descending="true"/>
+        </createIndex>
+        <createIndex schemaName="learning" tableName="lesson_assignments"
+                     indexName="ix_lesson_assignments_lesson_user">
+            <column name="lesson_id"/>
+            <column name="assigned_by_user_id"/>
+        </createIndex>
+        <createIndex schemaName="learning" tableName="lesson_assignments"
+                     indexName="ix_lesson_assignments_school_date">
+            <column name="school_id"/>
+            <column name="assigned_at" descending="true"/>
+        </createIndex>
+        <createIndex schemaName="learning" tableName="lesson_assignments"
+                     indexName="ix_lesson_assignments_enrollment">
+            <column name="assigner_enrollment_id"/>
+        </createIndex>
+
+        <!-- One row per assigned user; progress is tracked independently. -->
+        <createTable schemaName="learning" tableName="lesson_assignment_recipients">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_lesson_assignment_recipients" nullable="false"/>
+            </column>
+            <column name="assignment_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="recipient_user_id" type="BIGINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="recipient_student_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="recipient_enrollment_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="school_id" type="VARCHAR(12)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="VARCHAR(20)" defaultValue="assigned">
+                <constraints nullable="false"/>
+            </column>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="completed_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="lesson_assignment_recipients"
+            baseColumnNames="assignment_id,school_id"
+            referencedTableSchemaName="learning" referencedTableName="lesson_assignments"
+            referencedColumnNames="id,school_id"
+            constraintName="fk_assignment_recipients_assignment_school"
+            onDelete="RESTRICT" onUpdate="RESTRICT"/>
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="lesson_assignment_recipients"
+            baseColumnNames="recipient_user_id"
+            referencedTableSchemaName="public" referencedTableName="app_users" referencedColumnNames="id"
+            constraintName="fk_assignment_recipients_user" onDelete="RESTRICT"/>
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="lesson_assignment_recipients"
+            baseColumnNames="recipient_student_id,recipient_user_id"
+            referencedTableSchemaName="learning" referencedTableName="student_profiles"
+            referencedColumnNames="id,user_id"
+            constraintName="fk_assignment_recipients_student_user"
+            onDelete="RESTRICT" onUpdate="RESTRICT"/>
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning" baseTableName="lesson_assignment_recipients"
+            baseColumnNames="recipient_enrollment_id,school_id,recipient_student_id"
+            referencedTableSchemaName="learning" referencedTableName="student_school_enrollments"
+            referencedColumnNames="id,school_id,student_id"
+            constraintName="fk_assignment_recipients_enrollment"
+            onDelete="RESTRICT" onUpdate="RESTRICT"/>
+
+        <addUniqueConstraint schemaName="learning" tableName="lesson_assignment_recipients"
+                             columnNames="assignment_id,recipient_user_id"
+                             constraintName="uk_assignment_recipients_assignment_user"/>
+        <createIndex schemaName="learning" tableName="lesson_assignment_recipients"
+                     indexName="ix_assignment_recipients_user_status">
+            <column name="recipient_user_id"/>
+            <column name="status"/>
+            <column name="created_at" descending="true"/>
+        </createIndex>
+        <createIndex schemaName="learning" tableName="lesson_assignment_recipients"
+                     indexName="ix_assignment_recipients_enrollment">
+            <column name="recipient_enrollment_id"/>
+        </createIndex>
+
+        <!-- PostgreSQL CHECK constraints, using the same native XML + SQL
+             convention as migrations 016-018. No extensions are needed. -->
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+ALTER TABLE learning.lesson_assignments
+    ADD CONSTRAINT chk_lesson_assignments_status
+        CHECK (status IN ('active', 'cancelled')),
+    ADD CONSTRAINT chk_lesson_assignments_due
+        CHECK (due_at IS NULL OR due_at >= assigned_at),
+    ADD CONSTRAINT chk_lesson_assignments_cancel
+        CHECK ((status = 'active' AND cancelled_at IS NULL)
+            OR (status = 'cancelled' AND cancelled_at IS NOT NULL
+                AND cancelled_at >= assigned_at));
+
+ALTER TABLE learning.lesson_assignment_recipients
+    ADD CONSTRAINT chk_assignment_recipients_status
+        CHECK (status IN ('assigned', 'in_progress', 'completed', 'declined', 'revoked')),
+    ADD CONSTRAINT chk_assignment_recipients_dates
+        CHECK ((started_at IS NULL OR started_at >= created_at)
+            AND (completed_at IS NULL
+                 OR (started_at IS NOT NULL AND completed_at >= started_at))),
+    ADD CONSTRAINT chk_assignment_recipients_progress
+        CHECK ((status = 'assigned' AND started_at IS NULL AND completed_at IS NULL)
+            OR (status = 'in_progress' AND started_at IS NOT NULL AND completed_at IS NULL)
+            OR (status = 'completed' AND started_at IS NOT NULL AND completed_at IS NOT NULL)
+            OR (status IN ('declined', 'revoked') AND completed_at IS NULL));
+        ]]></sql>
+
+        <rollback>
+            <!-- Drop children first. Do not use CASCADE on existing tables. -->
+            <dropTable schemaName="learning" tableName="lesson_assignment_recipients"/>
+            <dropTable schemaName="learning" tableName="lesson_assignments"/>
+            <dropUniqueConstraint schemaName="learning" tableName="student_school_enrollments"
+                                  constraintName="uk_student_enrollments_id_school_student"/>
+            <dropUniqueConstraint schemaName="learning" tableName="student_profiles"
+                                  constraintName="uk_student_profiles_id_user"/>
+            <dropUniqueConstraint schemaName="learning" tableName="lesson_authorship"
+                                  constraintName="uk_lesson_authorship_lesson_creator"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
