@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="020-01-create-html-templates"
+               author="database-team"
+               dbms="postgresql"
+               labels="learning-app"
+               runInTransaction="true">
+
+        <preConditions onFail="HALT" onError="HALT">
+            <tableExists schemaName="public" tableName="app_users"/>
+            <tableExists schemaName="learning" tableName="learning_sessions"/>
+            <not>
+                <tableExists schemaName="learning" tableName="html_templates"/>
+            </not>
+            <not>
+                <tableExists schemaName="learning" tableName="html_template_versions"/>
+            </not>
+        </preConditions>
+
+        <comment>Create user-owned HTML template metadata and immutable file-version references. Files themselves remain in Azure Blob Storage.</comment>
+
+        <createTable schemaName="learning" tableName="html_templates">
+            <!-- The API generates UUIDs; no PostgreSQL extension is required. -->
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_html_templates" nullable="false"/>
+            </column>
+            <column name="created_by_user_id" type="BIGINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="name" type="VARCHAR(255)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="description" type="TEXT"/>
+            <column name="subject" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="category" type="VARCHAR(150)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="grade" type="SMALLINT"/>
+            <column name="template_mode" type="VARCHAR(30)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="language" type="VARCHAR(35)" defaultValue="en-US">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="VARCHAR(30)" defaultValue="draft">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <!-- The API updates this timestamp on every metadata update. -->
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning"
+            baseTableName="html_templates"
+            baseColumnNames="created_by_user_id"
+            referencedTableSchemaName="public"
+            referencedTableName="app_users"
+            referencedColumnNames="id"
+            constraintName="fk_html_templates_creator"
+            onDelete="RESTRICT"/>
+
+        <!-- Supports a composite FK ensuring versions belong to the same creator. -->
+        <addUniqueConstraint schemaName="learning"
+                             tableName="html_templates"
+                             columnNames="id,created_by_user_id"
+                             constraintName="uq_html_templates_id_creator"/>
+
+        <createIndex schemaName="learning" tableName="html_templates"
+                     indexName="ix_html_templates_creator_updated">
+            <column name="created_by_user_id"/>
+            <column name="updated_at" descending="true"/>
+        </createIndex>
+
+        <createIndex schemaName="learning" tableName="html_templates"
+                     indexName="ix_html_templates_creator_classification">
+            <column name="created_by_user_id"/>
+            <column name="subject"/>
+            <column name="category"/>
+            <column name="grade"/>
+        </createIndex>
+
+        <createTable schemaName="learning" tableName="html_template_versions">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_html_template_versions" nullable="false"/>
+            </column>
+            <column name="template_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="version_number" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="storage_container" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="html_blob_path" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <!-- A draft may initially contain only index.html. -->
+            <column name="metadata_blob_path" type="TEXT"/>
+            <!-- Computed server-side over the HTML bytes before storing. -->
+            <column name="html_sha256" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="generation_source" type="VARCHAR(30)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="ai_model" type="VARCHAR(100)"/>
+            <column name="validation_status" type="VARCHAR(30)" defaultValue="pending">
+                <constraints nullable="false"/>
+            </column>
+            <column name="storage_status" type="VARCHAR(30)" defaultValue="pending">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_by_user_id" type="BIGINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <!-- The creator must match the parent template owner. Parent ownership
+             already references public.app_users.id. This is owner-only v1. -->
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning"
+            baseTableName="html_template_versions"
+            baseColumnNames="template_id,created_by_user_id"
+            referencedTableSchemaName="learning"
+            referencedTableName="html_templates"
+            referencedColumnNames="id,created_by_user_id"
+            constraintName="fk_html_template_versions_owner"
+            onDelete="RESTRICT"/>
+
+        <addUniqueConstraint schemaName="learning"
+                             tableName="html_template_versions"
+                             columnNames="template_id,version_number"
+                             constraintName="uq_html_template_versions_number"/>
+
+        <addUniqueConstraint schemaName="learning"
+                             tableName="html_template_versions"
+                             columnNames="storage_container,html_blob_path"
+                             constraintName="uq_html_template_versions_html_blob"/>
+
+        <addUniqueConstraint schemaName="learning"
+                             tableName="html_template_versions"
+                             columnNames="storage_container,metadata_blob_path"
+                             constraintName="uq_html_template_versions_metadata_blob"/>
+
+        <sql><![CDATA[
+            ALTER TABLE learning.html_templates
+                ADD CONSTRAINT chk_html_templates_name
+                    CHECK (btrim(name) <> ''),
+                ADD CONSTRAINT chk_html_templates_classification
+                    CHECK (btrim(subject) <> '' AND btrim(category) <> ''),
+                ADD CONSTRAINT chk_html_templates_grade
+                    CHECK (grade IS NULL OR grade BETWEEN 0 AND 12),
+                ADD CONSTRAINT chk_html_templates_mode
+                    CHECK (template_mode IN ('dynamic', 'standalone')),
+                ADD CONSTRAINT chk_html_templates_language
+                    CHECK (btrim(language) <> ''),
+                ADD CONSTRAINT chk_html_templates_status
+                    CHECK (status IN ('draft', 'published', 'archived'));
+
+            ALTER TABLE learning.html_template_versions
+                ADD CONSTRAINT chk_html_template_versions_number
+                    CHECK (version_number >= 1),
+                ADD CONSTRAINT chk_html_template_versions_blob_container
+                    CHECK (btrim(storage_container) <> ''),
+                ADD CONSTRAINT chk_html_template_versions_blob_paths
+                    CHECK (
+                        btrim(html_blob_path) <> ''
+                        AND (
+                            metadata_blob_path IS NULL
+                            OR (btrim(metadata_blob_path) <> ''
+                                AND metadata_blob_path <> html_blob_path)
+                        )
+                    ),
+                ADD CONSTRAINT chk_html_template_versions_sha256
+                    CHECK (html_sha256 ~ '^[0-9a-f]{64}$'),
+                ADD CONSTRAINT chk_html_template_versions_source
+                    CHECK (generation_source IN ('ai', 'manual', 'upload')),
+                ADD CONSTRAINT chk_html_template_versions_model
+                    CHECK (generation_source <> 'ai'
+                        OR (ai_model IS NOT NULL AND btrim(ai_model) <> '')),
+                ADD CONSTRAINT chk_html_template_versions_validation
+                    CHECK (validation_status IN ('pending', 'passed', 'failed')),
+                ADD CONSTRAINT chk_html_template_versions_storage
+                    CHECK (storage_status IN ('pending', 'ready', 'failed')),
+                ADD CONSTRAINT chk_html_template_versions_validation_ready
+                    CHECK (validation_status <> 'passed'
+                        OR (storage_status = 'ready' AND metadata_blob_path IS NOT NULL));
+        ]]></sql>
+
+        <rollback>
+            <!-- Rollback removes database metadata; it does not delete Azure blobs. -->
+            <dropTable schemaName="learning" tableName="html_template_versions"/>
+            <dropTable schemaName="learning" tableName="html_templates"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
