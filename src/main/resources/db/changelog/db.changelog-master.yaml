@@ -62,3 +62,6 @@ databaseChangeLog:
   - include:
       file: changes/020-create-html-templates.xml
       relativeToChangelogFile: true
+  - include:
+      file: changes/021-create-html-template-generation-jobs.xml
+      relativeToChangelogFile: true

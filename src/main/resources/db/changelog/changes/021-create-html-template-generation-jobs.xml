@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="021-01-create-html-template-generation-jobs"
+               author="database-team"
+               dbms="postgresql"
+               labels="learning-app"
+               runInTransaction="true">
+        <preConditions onFail="HALT" onError="HALT">
+            <tableExists schemaName="public" tableName="app_users"/>
+            <tableExists schemaName="learning" tableName="html_templates"/>
+            <tableExists schemaName="learning" tableName="html_template_versions"/>
+            <not>
+                <tableExists schemaName="learning" tableName="html_template_generation_jobs"/>
+            </not>
+        </preConditions>
+        <comment>Durable asynchronous educational template generation queue. Generated artifacts are stored separately from saved template versions.</comment>
+
+        <createTable schemaName="learning" tableName="html_template_generation_jobs">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true"
+                             primaryKeyName="pk_html_template_generation_jobs"/>
+            </column>
+            <!-- NULL means an internal operator job. Never accept user identity
+                 from an untrusted request body. -->
+            <column name="requested_by_user_id" type="BIGINT"/>
+            <column name="status" type="VARCHAR(20)" defaultValue="queued">
+                <constraints nullable="false"/>
+            </column>
+            <column name="current_stage" type="VARCHAR(40)" defaultValue="pending">
+                <constraints nullable="false"/>
+            </column>
+            <column name="request_payload" type="JSONB">
+                <constraints nullable="false"/>
+            </column>
+            <!-- Durable checkpoint after successful requirements generation. -->
+            <column name="requirements_payload" type="JSONB"/>
+            <column name="model" type="VARCHAR(200)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="idempotency_key" type="VARCHAR(128)"/>
+            <column name="result_storage_container" type="VARCHAR(63)"/>
+            <column name="result_blob_prefix" type="TEXT"/>
+            <column name="attempt_count" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="available_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="worker_id" type="VARCHAR(200)"/>
+            <!-- Fresh UUID for each claim; guards against stale workers. -->
+            <column name="claim_token" type="UUID"/>
+            <column name="lease_expires_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="error_code" type="VARCHAR(100)"/>
+            <column name="error_message" type="TEXT"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="completed_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <addForeignKeyConstraint
+            baseTableSchemaName="learning"
+            baseTableName="html_template_generation_jobs"
+            baseColumnNames="requested_by_user_id"
+            referencedTableSchemaName="public"
+            referencedTableName="app_users"
+            referencedColumnNames="id"
+            constraintName="fk_html_template_generation_jobs_user"
+            onDelete="RESTRICT"/>
+
+        <!-- PostgreSQL-specific constraints and partial indexes. -->
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+            ALTER TABLE learning.html_template_generation_jobs
+                ADD CONSTRAINT chk_htgj_status
+                    CHECK (status IN ('queued', 'running', 'completed', 'failed')),
+                ADD CONSTRAINT chk_htgj_stage
+                    CHECK (current_stage IN (
+                        'pending', 'generating_requirements', 'generating_html',
+                        'validating_template', 'saving_results', 'completed'
+                    )),
+                ADD CONSTRAINT chk_htgj_payload
+                    CHECK (jsonb_typeof(request_payload) = 'object'
+                       AND (requirements_payload IS NULL
+                            OR jsonb_typeof(requirements_payload) = 'object')),
+                ADD CONSTRAINT chk_htgj_attempt
+                    CHECK (attempt_count >= 0),
+                ADD CONSTRAINT chk_htgj_model
+                    CHECK (btrim(model) <> ''),
+                ADD CONSTRAINT chk_htgj_idempotency
+                    CHECK (idempotency_key IS NULL OR btrim(idempotency_key) <> ''),
+                ADD CONSTRAINT chk_htgj_claim
+                    CHECK (
+                        (status = 'running' AND worker_id IS NOT NULL
+                         AND btrim(worker_id) <> '' AND claim_token IS NOT NULL
+                         AND lease_expires_at IS NOT NULL AND started_at IS NOT NULL
+                         AND attempt_count >= 1)
+                        OR
+                        (status <> 'running' AND worker_id IS NULL
+                         AND claim_token IS NULL AND lease_expires_at IS NULL)
+                    ),
+                ADD CONSTRAINT chk_htgj_terminal_time
+                    CHECK ((status IN ('completed', 'failed') AND completed_at IS NOT NULL)
+                        OR (status IN ('queued', 'running') AND completed_at IS NULL)),
+                ADD CONSTRAINT chk_htgj_completed_stage
+                    CHECK ((status = 'completed') = (current_stage = 'completed')),
+                ADD CONSTRAINT chk_htgj_result
+                    CHECK (
+                        (status = 'completed' AND requirements_payload IS NOT NULL
+                         AND result_storage_container IS NOT NULL
+                         AND btrim(result_storage_container) <> ''
+                         AND result_blob_prefix IS NOT NULL
+                         AND btrim(result_blob_prefix) <> ''
+                         AND started_at IS NOT NULL)
+                        OR
+                        (status <> 'completed' AND result_storage_container IS NULL
+                         AND result_blob_prefix IS NULL)
+                    ),
+                ADD CONSTRAINT chk_htgj_error
+                    CHECK (
+                        (status = 'failed' AND error_code IS NOT NULL
+                         AND btrim(error_code) <> '')
+                        OR
+                        (status <> 'failed' AND error_code IS NULL AND error_message IS NULL)
+                    );
+
+            CREATE UNIQUE INDEX uq_htgj_user_idempotency
+                ON learning.html_template_generation_jobs
+                    (requested_by_user_id, idempotency_key)
+                WHERE requested_by_user_id IS NOT NULL
+                  AND idempotency_key IS NOT NULL;
+
+            CREATE UNIQUE INDEX uq_htgj_operator_idempotency
+                ON learning.html_template_generation_jobs (idempotency_key)
+                WHERE requested_by_user_id IS NULL
+                  AND idempotency_key IS NOT NULL;
+
+            CREATE INDEX idx_htgj_queued
+                ON learning.html_template_generation_jobs (available_at, created_at, id)
+                WHERE status = 'queued';
+
+            CREATE INDEX idx_htgj_expired_lease
+                ON learning.html_template_generation_jobs (lease_expires_at, id)
+                WHERE status = 'running';
+
+            CREATE INDEX idx_htgj_owner_created
+                ON learning.html_template_generation_jobs (requested_by_user_id, created_at DESC, id);
+
+            CREATE UNIQUE INDEX uq_htgj_result_location
+                ON learning.html_template_generation_jobs
+                    (result_storage_container, result_blob_prefix)
+                WHERE status = 'completed';
+        ]]></sql>
+
+        <rollback>
+            <dropTable schemaName="learning"
+                       tableName="html_template_generation_jobs"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
