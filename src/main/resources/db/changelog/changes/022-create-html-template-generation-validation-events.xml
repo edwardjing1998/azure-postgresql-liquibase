@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="022-01-create-html-template-generation-validation-events"
+               author="database-team" dbms="postgresql"
+               labels="learning-app" runInTransaction="true">
+        <preConditions onFail="HALT" onError="HALT">
+            <tableExists schemaName="learning" tableName="html_template_generation_jobs"/>
+            <not>
+                <tableExists schemaName="learning" tableName="html_template_generation_validation_events"/>
+            </not>
+        </preConditions>
+        <comment>Sanitized, append-only outcomes of generation and repair calls, scoped to a fenced job claim.</comment>
+        <sql splitStatements="true" stripComments="true"><![CDATA[
+            CREATE TABLE learning.html_template_generation_validation_events (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                job_id UUID NOT NULL REFERENCES learning.html_template_generation_jobs(id) ON DELETE CASCADE,
+                claim_id UUID NOT NULL,
+                job_attempt INTEGER NOT NULL CHECK (job_attempt >= 1),
+                stage VARCHAR(20) NOT NULL CHECK (stage IN ('requirements', 'html')),
+                event_type VARCHAR(20) NOT NULL CHECK (event_type IN ('validation', 'repair', 'checkpoint')),
+                repair_attempt INTEGER NOT NULL CHECK (repair_attempt >= 0),
+                status VARCHAR(20) NOT NULL CHECK (status IN ('passed', 'failed', 'error')),
+                error_code VARCHAR(100),
+                error_details JSONB NOT NULL DEFAULT '[]'::jsonb,
+                duration_ms BIGINT NOT NULL CHECK (duration_ms >= 0),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                CONSTRAINT uq_htgve_claim_attempt UNIQUE (job_id, claim_id, stage, event_type, repair_attempt),
+                CONSTRAINT chk_htgve_event_attempt CHECK (
+                    (event_type = 'repair' AND repair_attempt > 0)
+                    OR (event_type = 'validation' AND repair_attempt = 0)
+                    OR (event_type = 'checkpoint' AND stage = 'requirements' AND repair_attempt = 0)
+                ),
+                CONSTRAINT chk_htgve_error_details CHECK (
+                    jsonb_typeof(error_details) = 'array'
+                    AND octet_length(error_details::text) <= 8192
+                    AND (CASE WHEN jsonb_typeof(error_details) = 'array'
+                              THEN jsonb_array_length(error_details) <= 20 ELSE false END)
+                ),
+                CONSTRAINT chk_htgve_outcome CHECK (
+                    (status = 'passed' AND error_code IS NULL AND error_details = '[]'::jsonb)
+                    OR (status IN ('failed', 'error') AND error_code IS NOT NULL AND error_details <> '[]'::jsonb)
+                )
+            );
+            CREATE INDEX ix_htgve_job_time ON learning.html_template_generation_validation_events
+                (job_id, created_at, id);
+            CREATE INDEX ix_htgve_created_at ON learning.html_template_generation_validation_events
+                (created_at);
+        ]]></sql>
+        <rollback>
+            <dropTable schemaName="learning" tableName="html_template_generation_validation_events"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
